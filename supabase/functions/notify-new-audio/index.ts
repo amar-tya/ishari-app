@@ -9,9 +9,12 @@
 // Required secrets (`supabase secrets set ...`):
 //   FCM_SERVICE_ACCOUNT      — full JSON of the Firebase service account key
 //   NOTIFY_WEBHOOK_SECRET    — shared secret checked against the webhook's
-//                              Authorization header (optional but recommended;
-//                              verify_jwt is off for this function so anyone
-//                              who finds the URL could otherwise call it)
+//                              Authorization header. REQUIRED: verify_jwt is
+//                              off for this function, so the function refuses
+//                              every request (500) while the secret is unset
+//                              instead of accepting anonymous callers. The
+//                              database triggers read the same value from
+//                              Vault (secret name `notify_webhook_secret`).
 //
 // SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are injected automatically by
 // the Edge Runtime — no need to set them manually.
@@ -48,13 +51,27 @@ interface ChapterInfo {
   verseId: string | null;
 }
 
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const x = enc.encode(a);
+  const y = enc.encode(b);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  }
+  return diff === 0;
+}
+
 Deno.serve(async (req) => {
   try {
-    if (WEBHOOK_SECRET) {
-      const authHeader = req.headers.get("authorization") ?? "";
-      if (authHeader !== `Bearer ${WEBHOOK_SECRET}`) {
-        return new Response("Unauthorized", { status: 401 });
-      }
+    // Fail closed: without a configured secret nobody can be authenticated.
+    if (!WEBHOOK_SECRET) {
+      console.error("notify-new-audio: NOTIFY_WEBHOOK_SECRET is not set");
+      return new Response("Server misconfigured", { status: 500 });
+    }
+    const authHeader = req.headers.get("authorization") ?? "";
+    if (!timingSafeEqual(authHeader, `Bearer ${WEBHOOK_SECRET}`)) {
+      return new Response("Unauthorized", { status: 401 });
     }
 
     let payload: WebhookPayload;
